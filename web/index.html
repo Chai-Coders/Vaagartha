@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Vaagartha: speak to your clinic, it checks before it acts</title>
-  <meta name="description" content="Voice-first clinic appointments in Hindi, Malayalam and English. Asks only when a mishearing would change the outcome.">
+  <title>Vaagartha: your meaning, checked before anything happens</title>
+  <meta name="description" content="A personal communication layer for people whose speech technology often mishears. It asks only when a mishearing would change the outcome. Hindi, Malayalam and English.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230C6670'/%3E%3Cpath d='M10 9l6 15 6-15' stroke='%23fff' stroke-width='3.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="features.css">
 </head>
 <body>
   <a class="skip" href="#stage">Skip to the conversation</a>
@@ -16,7 +17,7 @@
       <span class="brand-name">Vaagartha</span>
       <span class="brand-sub" lang="hi">वागर्थ · word and meaning</span>
     </div>
-    <p class="brand-line">Speak to your clinic. It checks it heard you right before it changes anything.</p>
+    <p class="brand-line">Speak, type or tap. It checks it heard you right before anything changes or is sent.</p>
     <div class="controls">
       <div class="lang" role="group" aria-label="Language">
         <button type="button" data-lang="en" aria-pressed="true">English</button>
@@ -27,19 +28,39 @@
     </div>
   </header>
 
+  <nav class="modes" aria-label="Mode">
+    <div class="mode-tabs" role="group" aria-label="What are you doing?">
+      <button type="button" data-mode="digital" aria-pressed="true"><strong>Digital</strong><small>appointments, messages, search</small></button>
+      <button type="button" data-mode="person" aria-pressed="false"><strong>Say it to someone</strong><small>show or speak your message</small></button>
+      <button type="button" data-mode="profile" aria-pressed="false"><strong>My profile</strong><small>words, phrases, passport</small></button>
+    </div>
+    <div class="ctx" role="group" aria-label="Where are you right now?" id="ctxBar"></div>
+  </nav>
+
   <div id="notice" class="notice" role="status" hidden></div>
 
-  <main class="layout">
-    <section id="stage" class="stage" aria-label="Conversation">
-      <div class="appt" id="appt">
-        <div class="appt-who">
-          <span class="appt-doc">Dr. Anjali Nair</span>
-          <span class="appt-place">General medicine, Sneha Clinic (sample data)</span>
+  <main class="layout" id="mainLayout">
+    <section id="stage" class="stage" aria-label="Conversation" data-task="appointment">
+      <div class="taskbar" id="taskbar" role="group" aria-label="What do you want to do?">
+        <button type="button" data-task="appointment" aria-pressed="true">Appointment</button>
+        <button type="button" data-task="message" aria-pressed="false">Message</button>
+        <button type="button" data-task="email" aria-pressed="false">Email</button>
+        <button type="button" data-task="search" aria-pressed="false">Search</button>
+      </div>
+
+      <div id="cardArea">
+        <div class="appt" id="appt">
+          <div class="appt-who">
+            <span class="appt-doc">Dr. Anjali Nair</span>
+            <span class="appt-place">General medicine, Sneha Clinic (sample data)</span>
+          </div>
+          <div class="appt-when">
+            <span class="appt-label">Your appointment</span>
+            <span class="appt-slot" id="apptSlot">Thursday 10 AM</span>
+          </div>
         </div>
-        <div class="appt-when">
-          <span class="appt-label">Your appointment</span>
-          <span class="appt-slot" id="apptSlot">Thursday 10 AM</span>
-        </div>
+        <div class="draft" id="draft" hidden></div>
+        <div class="person" id="person" hidden></div>
       </div>
 
       <div class="talk" aria-live="polite">
@@ -62,11 +83,9 @@
       <div class="choices" id="choices" aria-live="polite"></div>
       <div class="learn" id="learn" hidden></div>
 
-      <div class="tiles" id="tiles" aria-label="Or tap what you need">
-        <button type="button" data-tile="cancel"></button>
-        <button type="button" data-tile="change"></button>
-        <button type="button" data-tile="book"></button>
-      </div>
+      <div class="tiles" id="tiles" aria-label="Or tap what you need"></div>
+
+      <div class="phrases" id="phrases" hidden aria-label="Saved phrases"></div>
 
       <form class="type" id="typeForm" autocomplete="off">
         <label for="typeInput">Or type it</label>
@@ -77,18 +96,18 @@
       </form>
     </section>
 
-    <aside class="side" aria-label="Details">
+    <aside class="side" id="sidePane" aria-label="Details">
       <div class="tabs" role="tablist">
         <button role="tab" type="button" id="t-cases" aria-controls="p-cases" aria-selected="true">Cases</button>
         <button role="tab" type="button" id="t-receipt" aria-controls="p-receipt" aria-selected="false">Receipt</button>
         <button role="tab" type="button" id="t-how" aria-controls="p-how" aria-selected="false">How it decided</button>
-        <button role="tab" type="button" id="t-words" aria-controls="p-words" aria-selected="false">My words</button>
+        <button role="tab" type="button" id="t-words" aria-controls="p-words" aria-selected="false">Memory</button>
         <button role="tab" type="button" id="t-helper" aria-controls="p-helper" aria-selected="false">Helper</button>
       </div>
 
       <div class="panel" role="tabpanel" id="p-cases" aria-labelledby="t-cases">
         <p class="panel-intro">No microphone needed. Each case feeds the recogniser's real-style guesses through the same engine as live speech.</p>
-        <ol class="cases" id="cases"></ol>
+        <div id="cases"></div>
       </div>
 
       <div class="panel" role="tabpanel" id="p-receipt" aria-labelledby="t-receipt" hidden>
@@ -101,8 +120,8 @@
       </div>
 
       <div class="panel" role="tabpanel" id="p-words" aria-labelledby="t-words" hidden>
-        <p class="panel-intro">Words you taught it, only with your yes. They stay on this device.</p>
-        <ul class="words" id="words"></ul>
+        <p class="panel-intro">Only what you approved. Everything here can be edited or deleted, and it stays on this device.</p>
+        <div id="words"></div>
       </div>
 
       <div class="panel" role="tabpanel" id="p-helper" aria-labelledby="t-helper" hidden>
@@ -112,14 +131,31 @@
     </aside>
   </main>
 
+  <section class="profile" id="profileView" aria-label="My profile">
+    <div class="ptabs" role="tablist" id="profileTabs"></div>
+    <div class="pbody" id="profileBody"></div>
+  </section>
+
+  <div class="present" id="present" role="dialog" aria-modal="true" aria-label="Message to show" hidden>
+    <div class="present-text" id="presentText"></div>
+    <div class="present-sub" id="presentSub"></div>
+    <div class="present-actions">
+      <button type="button" class="btn" id="presentSpeak">Speak it</button>
+      <button type="button" class="btn btn-quiet" id="presentClose">Close</button>
+    </div>
+  </div>
+
   <footer class="foot">
-    <span>Prototype for Wispr Flow × Scaler “India Runs on Voice”, healthcare access theme.</span>
-    <span>No keys, no server calls. Speech uses your browser. Clinic data is made up.</span>
+    <span>Prototype for Wispr Flow × Scaler “India Runs on Voice”. The clinic is the demo; the layer works for any service.</span>
+    <span>No keys, no server calls. Speech uses your browser. Clinic, search results and sending are simulated.</span>
   </footer>
 
   <script src="engine.js"></script>
   <script src="i18n.js"></script>
+  <script src="features.js"></script>
   <script src="cases.js"></script>
+  <script src="cases-more.js"></script>
   <script src="app.js"></script>
+  <script src="extras.js"></script>
 </body>
 </html>

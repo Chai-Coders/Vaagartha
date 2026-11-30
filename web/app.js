@@ -7,26 +7,31 @@
  */
 (function () {
   'use strict';
-  const V = window.Vaag, I = window.VaagI18n, CASES = window.VaagCases;
+  const V = window.Vaag, I = window.VaagI18n, F = window.VaagFeatures;
+  const CASES = (window.VaagCases || []).concat(window.VaagCasesMore || []);
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-  const STORE = 'vaagartha.words.v1';
+  const PKEY = 'vaagartha.profile.v2';
+  const OLD_WORDS = 'vaagartha.words.v1';
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const canListen = !!SR && window.isSecureContext;
   const ABORT = { abort: true };
 
+  let profile = F.defaultProfile();
   const state = {
-    lang: 'en',
+    lang: 'en', mode: 'digital', task: 'appointment',
     appt: Object.assign({}, V.START_APPOINTMENT),
     noisy: false, forcedNoisy: false,
     sound: true, voiceOn: false,
-    stage: 'idle', say: '', heard: '', choices: [], choiceMode: '',
+    tmp: null,               // settings that apply only while a demo case runs; never saved
+    stage: 'idle', say: '', heard: '', choices: [], choiceMode: '', draftText: '',
     receipts: [], how: null, followups: []
   };
+  const X = () => window.VaagExtras; // the layer in extras.js, loaded after this file
   let sessionId = 0, pending = null, script = null, recog = null, audioCtx = null;
   const warnedNoVoice = {};
 
@@ -41,12 +46,34 @@
     };
   }
 
-  // ---------------- Word memory (consented, on this device only) ----------------
-  function loadWords() {
-    try { JSON.parse(localStorage.getItem(STORE) || '[]').forEach((w) => V.learn(w.word, w.type, w.value)); } catch (e) { /* storage blocked */ }
+  // ---------------- Profile and memory (approved by the person, on this device only) ----------------
+  function saveProfile() {
+    try { localStorage.setItem(PKEY, JSON.stringify(profile)); } catch (e) { /* storage blocked */ }
   }
-  function saveWords() {
-    try { localStorage.setItem(STORE, JSON.stringify(V.learnedWords())); } catch (e) { /* storage blocked */ }
+  function syncWords() { // the engine knows exactly the words in memory
+    V.learnedWords().forEach((w) => V.forget(w.word));
+    F.memoryWords(profile.memory).forEach((w) => V.learn(w.word, w.type, w.value));
+  }
+  function loadProfile() {
+    try { const raw = localStorage.getItem(PKEY); if (raw) profile = F.normalizeProfile(JSON.parse(raw)); } catch (e) { /* storage blocked or corrupt: start fresh */ }
+    try { // words taught before profiles existed
+      const old = JSON.parse(localStorage.getItem(OLD_WORDS) || '[]');
+      old.forEach((w) => F.memoryAdd(profile, { kind: 'word', key: w.word, value: w.value, approved: true, source: 'earlier version' }));
+      if (old.length) { localStorage.removeItem(OLD_WORDS); saveProfile(); }
+    } catch (e) { /* ignore */ }
+    syncWords();
+    state.lang = profile.lang;
+  }
+  const activeCtx = () => (state.tmp && state.tmp.ctx) || profile.context;
+  function eff() {
+    const e = F.effective(profile, activeCtx());
+    if (state.tmp && state.tmp.style) e.clarify = state.tmp.style;
+    return e;
+  }
+  function applyEffective() {
+    const e = eff();
+    state.sound = e.speakReplies;
+    const box = $('#sound'); if (box) box.checked = state.sound;
   }
 
   // ---------------- Sessions and inputs ----------------
@@ -92,25 +119,31 @@
   function pickVoice(tag) {
     if (!('speechSynthesis' in window)) return null;
     const vs = speechSynthesis.getVoices();
-    return vs.find((v) => v.lang === tag) || vs.find((v) => (v.lang || '').toLowerCase().startsWith(tag.slice(0, 2))) || null;
+    const want = tag.slice(0, 2).toLowerCase();
+    // the voice the person chose, if it can speak this language
+    const chosen = profile.voiceURI && vs.find((v) => v.voiceURI === profile.voiceURI && (v.lang || '').toLowerCase().startsWith(want));
+    return chosen || vs.find((v) => v.lang === tag) || vs.find((v) => (v.lang || '').toLowerCase().startsWith(want)) || null;
   }
 
-  function speak(text) {
+  // o.force speaks even when replies are set to text only (the person pressed "Speak it").
+  function speak(text, o) {
+    o = o || {};
     return new Promise((resolve) => {
       const quiet = () => setTimeout(resolve, Math.min(2600, 500 + text.length * 16));
-      if (!state.sound || !('speechSynthesis' in window)) return quiet();
-      const tag = I.TAG[state.lang];
+      if (!(o.force || state.sound) || !('speechSynthesis' in window)) return quiet();
+      const lang = o.lang || state.lang;
+      const tag = I.TAG[lang];
       const voice = pickVoice(tag);
       if (!voice) {
-        if (!warnedNoVoice[state.lang] && state.lang !== 'en') {
-          warnedNoVoice[state.lang] = true;
-          showNotice(`This browser has no ${state.lang === 'hi' ? 'Hindi' : 'Malayalam'} voice installed, so replies are shown as text.`);
+        if (!warnedNoVoice[lang] && lang !== 'en') {
+          warnedNoVoice[lang] = true;
+          showNotice(`This browser has no ${lang === 'hi' ? 'Hindi' : 'Malayalam'} voice installed, so replies are shown as text.`);
         }
         return quiet();
       }
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = tag; u.voice = voice; u.rate = 0.95;
+      u.lang = tag; u.voice = voice; u.rate = (o.rate || 1) * profile.rate; u.pitch = o.pitch || 1;
       let done = false;
       const fin = () => { if (!done) { done = true; resolve(); } };
       u.onend = fin; u.onerror = fin;
@@ -278,15 +311,30 @@
         } else if (input.alts) {
           said = input.alts[0] ? input.alts[0].text : '';
           showHeard(input.alts);
-          const res = V.decide(input.alts, { appt: state.appt, noisy: state.noisy });
+          const other = routeAway(input.alts);
+          if (other) { handOff(other, input); return; }  // "find a hospital" is not an appointment request
+          const mem = F.memoryApply(input.alts, profile.memory, input.via);
+          input.used = mem.used;
+          const res = V.decide(mem.alts, { appt: state.appt, noisy: state.noisy });
           renderHow(res, input);
           if (res.decision === 'notunderstood') {
             fails++;
-            if (fails < 2) { await say(sid, tr('notUnderstood')); continue; }
-            await say(sid, tr('tiles'));
-            const tile = await askTiles(sid);
-            said = (said ? said + ' · ' : '') + 'Tapped: ' + tileText(tile);
-            outcome = await fromTile(sid, tile);
+            if (fails === 1 && mentionsAppt(input.alts)) {
+              // progressive clarification: simplest question first, then three choices
+              await say(sid, F.ft(state.lang, 'aboutAppt'));
+              const a = await askYesNo(sid);
+              if (a.answer !== 'yes') { await say(sid, tr('notUnderstood')); continue; }
+              await say(sid, F.ft(state.lang, 'whatToDo'));
+              const tile = await askIntent(sid);
+              said = (said ? said + ' · ' : '') + 'Chose: ' + tileText(tile);
+              outcome = await fromTile(sid, tile);
+            } else if (fails < 2) { await say(sid, tr('notUnderstood')); continue; }
+            else {
+              await say(sid, tr('tiles'));
+              const tile = await askTiles(sid);
+              said = (said ? said + ' · ' : '') + 'Tapped: ' + tileText(tile);
+              outcome = await fromTile(sid, tile);
+            }
           } else if (res.decision === 'ask') {
             outcome = await askBetween(sid, res, input.alts);
           } else if (res.decision === 'need') {
@@ -365,8 +413,61 @@
     }
   }
 
+  // Which task does this sentence belong to? Only used to leave the appointment flow.
+  function routeAway(alts) {
+    if (state.task !== 'appointment' || !alts || !alts[0]) return null;
+    const c = F.classifyTask(alts[0].text);
+    return c.task === 'message' || c.task === 'email' || c.task === 'search' ? c.task : null;
+  }
+  function mentionsAppt(alts) {
+    const t = (alts && alts[0] && alts[0].text) || '';
+    return F.classifyTask(t).task === 'appointment' || /appoint|अपॉइंट|അപ്പോയിന്റ്/i.test(t);
+  }
+  function handOff(task, input) {
+    setTask(task);
+    state.heard = ''; hideLearn();
+    if (X() && X().run) X().run(task, input);
+  }
+
+  function pickIntent(alts) {
+    for (const a of alts || []) {
+      const p = V.interpret(a.text);
+      if (p.intent) return p.intent === 'cancel' ? 'cancel' : p.intent === 'book' ? 'book' : 'change';
+    }
+    return null;
+  }
+  async function askIntent(sid) {
+    let tries = 0;
+    for (;;) {
+      renderChoices([
+        { label: tileText('change'), value: { tile: 'change' }, tone: 'pick', icon: '📅' },
+        { label: tileText('cancel'), value: { tile: 'cancel' }, tone: 'danger', icon: '✖' },
+        { label: tileText('book'), value: { tile: 'book' }, tone: 'pick', icon: '➕' }
+      ], 'intent');
+      const input = await getInput(sid, tries >= 2 ? 'tap' : 'choice');
+      if (input.tile) { clearChoices(); return input.tile; }
+      if (input.alts) {
+        showHeard(input.alts);
+        const it = pickIntent(input.alts);
+        if (it) { clearChoices(); return it; }
+      }
+      tries++;
+      await say(sid, tr('choiceRetry'));
+    }
+  }
+
   async function askBetween(sid, res, alts) {
     const opts = res.options;
+    if (eff().clarify === 'yesno' && opts.length > 1) {
+      // this person prefers one yes-or-no question at a time
+      for (const o of opts) {
+        await say(sid, F.ft(state.lang, 'didYouMean', { text: I.option(o.outcome, state.lang) }));
+        const a = await askYesNo(sid, o.outcome.action === 'cancel');
+        if (a.answer === 'yes') { offerLearn(alts, o.outcome); return o.outcome; }
+      }
+      await say(sid, tr('tryAgain'));
+      return null;
+    }
     await say(sid, tr('ask', { options: opts.map((o) => I.option(o.outcome, state.lang)).join(tr('or')) }));
     let tries = 0;
     for (;;) {
@@ -438,34 +539,44 @@
     const how = confirms.map((c) => c.via === 'tap' ? 'tapped Yes'
       : `${c.via === 'typed' ? 'typed' : 'said'} “${c.heard}”${c.via !== 'typed' && c.conf != null ? ` (${Math.round(c.conf * 100)}%)` : ''}`);
     const source = confirms.some((c) => c.via === 'demo') ? ' · demo case' : '';
-    const receipt = {
-      said, understood: I.summary(o),
+    pushReceipt({
+      kind: 'appointment', said, understood: I.summary(o),
       confirmed: cap(how.join(', then ')) + source,
       at: new Date(), lang: state.lang, cancel: o.action === 'cancel'
-    };
-    state.receipts.unshift(receipt);
+    });
+  }
+
+  function pushReceipt(r) {
+    state.receipts.unshift(Object.assign({ at: new Date(), lang: state.lang }, r));
     renderReceipt();
     selectTab('receipt');
   }
 
-  // ---------------- Learning a word, only with consent ----------------
+  // ---------------- Learning, only with consent ----------------
+  // One card for every kind of memory: it says what will be remembered, and nothing is saved on "Not now".
+  function offerMemory(entry, question, detail) {
+    const box = $('#learn');
+    box.hidden = false;
+    box.innerHTML = `<p>${esc(question)}${detail ? `<small>${esc(detail)}</small>` : ''}</p>
+      <div class="learn-row"><button type="button" class="btn" data-learn="yes">${esc(tr('learnYes'))}</button>
+      <button type="button" class="btn btn-quiet" data-learn="no">${esc(tr('learnNo'))}</button></div>`;
+    box.querySelector('[data-learn="yes"]').onclick = () => {
+      const r = F.memoryAdd(profile, Object.assign({}, entry, { approved: true }));
+      if (r.ok) { saveProfile(); syncWords(); renderWords(); }
+      box.innerHTML = `<p>${r.ok ? `Saved. You can edit or delete it in Memory.` : esc(r.reason)}</p>`;
+      setTimeout(hideLearn, 4000);
+    };
+    box.querySelector('[data-learn="no"]').onclick = hideLearn;
+  }
+
   function offerLearn(alts, chosen) {
     const day = chosen.day || (chosen.to && chosen.to.day) || (chosen.slot && chosen.slot.day) || null;
     if (!day || !alts || !alts[0]) return;
     const unknown = V.interpret(alts[0].text).unknown;
     if (unknown.length !== 1) return;
     const word = unknown[0];
-    const box = $('#learn');
-    box.hidden = false;
-    box.innerHTML = `<p>${esc(tr('learnOffer', { word, meaning: I.DAY[state.lang][day] }))}</p>
-      <div class="learn-row"><button type="button" class="btn" data-learn="yes">${esc(tr('learnYes'))}</button>
-      <button type="button" class="btn btn-quiet" data-learn="no">${esc(tr('learnNo'))}</button></div>`;
-    box.querySelector('[data-learn="yes"]').onclick = () => {
-      V.learn(word, 'day', day); saveWords(); renderWords();
-      box.innerHTML = `<p>Saved “${esc(word)}” as ${esc(I.DAY.en[day])}. You can delete it in My words.</p>`;
-      setTimeout(hideLearn, 4000);
-    };
-    box.querySelector('[data-learn="no"]').onclick = hideLearn;
+    offerMemory({ kind: 'word', key: word, value: day },
+      tr('learnOffer', { word, meaning: I.DAY[state.lang][day] }), 'Stays on this device. You can delete it any time.');
   }
   function hideLearn() { const b = $('#learn'); b.hidden = true; b.innerHTML = ''; }
 
@@ -502,17 +613,23 @@
     renderHelper();
   }
 
+  const TONE_ICON = { yes: '✔', no: '✖', danger: '⚠', pick: '👉' };
+  // The person chooses how they are asked: buttons, large text, yes/no, or picture cards.
   function renderChoices(items, mode) {
     state.choices = items; state.choiceMode = mode;
+    const style = eff().clarify;
     const box = $('#choices');
-    box.className = 'choices is-' + mode;
+    box.className = 'choices is-' + mode + ' style-' + style;
     box.lang = state.lang;
     box.innerHTML = '';
     items.forEach((it) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'choice tone-' + (it.tone || 'pick');
-      b.textContent = it.label;
+      if (style === 'cards') {
+        b.innerHTML = `<span class="ic" aria-hidden="true">${esc(it.icon || TONE_ICON[it.tone || 'pick'])}</span><span>${esc(it.label)}</span>` +
+          (it.note ? `<small>${esc(it.note)}</small>` : '');
+      } else b.textContent = it.label;
       b.onclick = () => deliver(it.value);
       box.appendChild(b);
     });
@@ -521,7 +638,36 @@
   function clearChoices() { state.choices = []; state.choiceMode = ''; const b = $('#choices'); b.innerHTML = ''; b.className = 'choices'; renderHelper(); }
 
   function tileText(tile) { return tr(tile === 'cancel' ? 'tileCancel' : tile === 'book' ? 'tileBook' : 'tileChange'); }
-  function renderTiles() { $$('#tiles [data-tile]').forEach((b) => { b.textContent = tileText(b.dataset.tile); b.lang = state.lang; }); }
+
+  // The tap buttons always match the task: appointment actions, people to write to, or things to find.
+  const TILE_ICON = { cancel: '✖', change: '📅', book: '➕', teacher: '🧑‍🏫', doctor: '🩺', clinic: '🏥', family: '👪', manager: '💼', hospital: '🏥', pharmacy: '💊', lab: '🧪' };
+  function tileDefs() {
+    const rec = (k) => ({ key: k, label: F.recipientName(k, state.lang) });
+    const top = (k) => ({ key: k, label: cap(F.topicName(k, state.lang)) });
+    switch (state.task) {
+      case 'message': return ['teacher', 'doctor', 'clinic', 'family'].map(rec);
+      case 'email': return ['doctor', 'teacher', 'manager', 'clinic'].map(rec);
+      case 'search': return ['hospital', 'pharmacy', 'clinic', 'lab'].map(top);
+      case 'say': return [];
+      default: return ['cancel', 'change', 'book'].map((k) => ({ key: k, label: tileText(k) }));
+    }
+  }
+  function renderTiles() {
+    const box = $('#tiles');
+    box.hidden = state.task === 'say';
+    box.innerHTML = '';
+    tileDefs().forEach((d) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.tile = d.key; b.lang = state.lang;
+      b.innerHTML = `<span class="ic" aria-hidden="true">${TILE_ICON[d.key] || ''}</span> ${esc(d.label)}`;
+      b.onclick = () => {
+        const item = { tile: d.key };
+        if (pending && (pending.kind === 'utterance' || pending.kind === 'tap')) deliver(item);
+        else if (!pending && state.stage !== 'talking') queueOrDeliver(item);
+      };
+      box.appendChild(b);
+    });
+  }
 
   const DECISION = {
     proceed: ['Read back once, then act', 'is-proceed'],
@@ -541,8 +687,10 @@
     }).join('');
     const groups = res.readings.map((r) => `<li><span class="bar"><i style="width:${Math.round(r.p * 100)}%"></i></span>
         <span class="g-num">${V.pct(r.p)}</span><span>${esc(I.summary(r.outcome))}</span></li>`).join('');
+    const used = (input.used || []).map((u) => `<li>“${esc(u.heard)}” → “${esc(u.meant)}”</li>`).join('');
     $('#how').innerHTML = `
       <div class="decision ${cls}"><strong>${title}</strong><p>${esc(res.reason)}</p></div>
+      ${used ? `<h3>Used your saved corrections</h3><ul class="follow">${used}</ul>` : ''}
       <h3>What the recogniser heard <small>(${input.via === 'demo' ? 'demo case' : input.via})</small></h3>
       <ol class="guesses">${guesses || '<li>Nothing</li>'}</ol>
       ${groups ? `<h3>Grouped by what would happen</h3><ul class="groups">${groups}</ul>` : ''}
@@ -564,28 +712,23 @@
     const r = state.receipts[0];
     if (!r) return;
     const time = r.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const footer = r.footer || 'Sneha Clinic (sample data) · nothing changed until you said yes';
     $('#receipt').innerHTML = `
       <article class="slip ${r.cancel ? 'is-cancel' : ''}" aria-label="Meaning receipt">
         <header><span class="slip-title">Meaning receipt</span><span class="slip-time">${esc(time)}</span></header>
         <dl>
           <div><dt>You said</dt><dd lang="${esc(r.lang)}">“${esc(r.said)}”</dd></div>
           <div class="slip-key"><dt>It understood</dt><dd><mark>${esc(r.understood)}</mark></dd></div>
+          ${r.detail ? `<div><dt>${esc(r.detailLabel || 'Details')}</dt><dd lang="${esc(r.lang)}">${esc(r.detail)}</dd></div>` : ''}
           <div><dt>You confirmed</dt><dd>${esc(r.confirmed)}</dd></div>
         </dl>
-        <footer>Sneha Clinic (sample data) · nothing changed until you said yes</footer>
+        <footer>${esc(footer)}</footer>
       </article>`;
     $('#history').innerHTML = state.receipts.slice(1).map((x) =>
       `<li><span>${esc(x.understood)}</span><small>${esc(x.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</small></li>`).join('');
   }
 
-  function renderWords() {
-    const list = V.learnedWords();
-    const ul = $('#words');
-    if (!list.length) { ul.innerHTML = '<li class="empty">No words yet. When it does not know a word, it will offer to learn it after you choose.</li>'; return; }
-    ul.innerHTML = list.map((w) => `<li><span class="w-word">${esc(w.word)}</span> means <strong>${esc(I.DAY.en[w.value] || w.value)}</strong>
-      <button type="button" class="link" data-forget="${esc(w.word)}">Delete</button></li>`).join('');
-    ul.querySelectorAll('[data-forget]').forEach((b) => { b.onclick = () => { V.forget(b.dataset.forget); saveWords(); renderWords(); }; });
-  }
+  function renderWords() { if (X() && X().renderMemory) X().renderMemory($('#words')); }
 
   function renderHelper() {
     const box = $('#helper');
@@ -594,7 +737,8 @@
       choice: 'Waiting for the patient to choose', day: 'Waiting for the patient to pick a day', tap: 'Waiting for the patient to tap' }[pending.kind]) : (state.stage === 'done' ? 'Finished' : 'Not started');
     box.innerHTML = `
       <p class="h-status">${esc(waiting)}</p>
-      <p class="h-line"><span>Appointment</span> ${esc(state.appt ? I.slotLabel(V.slotFor(state.appt.day, state.appt.time), 'en') : 'None booked')}</p>
+      ${state.task === 'appointment' ? `<p class="h-line"><span>Appointment</span> ${esc(state.appt ? I.slotLabel(V.slotFor(state.appt.day, state.appt.time), 'en') : 'None booked')}</p>` : ''}
+      ${state.draftText ? `<p class="h-line"><span>Draft, not sent until the patient confirms</span> <span lang="${esc(state.lang)}">${esc(state.draftText)}</span></p>` : ''}
       ${state.say ? `<p class="h-line"><span>Vaagartha said</span> <span lang="${esc(state.lang)}">${esc(state.say)}</span></p>` : ''}
       ${state.heard ? `<p class="h-line"><span>It heard</span> “${esc(state.heard)}”</p>` : ''}
       ${state.choices.length ? `<div class="h-choices">${state.choices.map((c) => `<button type="button" disabled lang="${esc(state.lang)}">${esc(c.label)}</button>`).join('')}</div>` : ''}
@@ -619,45 +763,141 @@
   }
 
   function renderCases() {
-    $('#cases').innerHTML = CASES.map((c) => `<li><button type="button" class="case" data-case="${esc(c.id)}">
+    const groups = [];
+    CASES.forEach((c) => {
+      const g = c.group || 'Digital: appointment';
+      let grp = groups.find((x) => x.name === g);
+      if (!grp) { grp = { name: g, list: [] }; groups.push(grp); }
+      grp.list.push(c);
+    });
+    $('#cases').innerHTML = groups.map((g) => `<h3 class="case-group">${esc(g.name)}</h3><ol class="cases">${g.list.map((c) => `<li><button type="button" class="case" data-case="${esc(c.id)}">
       <span class="case-title">${esc(c.title)}</span><span class="case-shows">${esc(c.shows)}</span>
-      <span class="case-lang">${c.lang === 'hi' ? 'Hindi' : c.lang === 'ml' ? 'Malayalam' : 'English'}${c.noisy ? ', noisy room' : ''}</span></button></li>`).join('');
+      <span class="case-lang">${c.lang === 'hi' ? 'Hindi' : c.lang === 'ml' ? 'Malayalam' : 'English'}${c.noisy ? ', noisy room' : ''}</span></button></li>`).join('')}</ol>`).join('');
     $$('#cases [data-case]').forEach((b) => { b.onclick = () => playCase(CASES.find((c) => c.id === b.dataset.case)); });
   }
 
-  function setLang(lang) {
+  // persist = the person chose it (not a demo case), so it becomes their preferred language
+  function setLang(lang, persist) {
     state.lang = lang;
+    if (persist) { profile.lang = lang; saveProfile(); }
     $$('.lang button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === lang)));
     renderTiles(); renderAppt();
+    if (X() && X().onLang) X().onLang();
     if (state.choices.length && state.choiceMode === 'yesno') renderChoices([
       { label: tr('yes'), value: { yes: true }, tone: state.choices[0].tone }, { label: tr('no'), value: { no: true }, tone: 'no' }], 'yesno');
   }
 
-  // ---------------- Demo cases and typed input ----------------
-  function playCase(c) {
+  // ---------------- Modes, tasks and context ----------------
+  const IDLE = {
+    appointment: 'Tap the microphone and say what you need. For example: “move my appointment to Tuesday afternoon”.',
+    message: 'Say who it is for and what it should say. For example: “send my teacher a message that I will be late”.',
+    email: 'Say who it is for and what it should say. For example: “write an email to Dr Nair saying I need to move my visit”.',
+    search: 'Say what you want to find. For example: “find a nearby hospital”.',
+    say: 'Say what you want to tell someone, or tap a saved phrase below. You choose how it is shown.'
+  };
+  const PLACEHOLDER = { appointment: 'e.g. kal dopahar ko badal do', message: 'e.g. send my teacher a message that I will be late', email: 'e.g. email Dr Nair that I need to move my visit',
+    search: 'e.g. find a nearby hospital', say: 'e.g. I need help with my appointment' };
+
+  function resetStage() {
     newSession();
+    script = null; state.stage = 'idle'; state.heard = ''; state.say = IDLE[state.task]; state.draftText = '';
+    state.forcedNoisy = false; setNoisy(false);
+    clearChoices(); hideLearn();
+    $('#say').textContent = IDLE[state.task];
+    $('#heard').hidden = true; $('#restart').hidden = true;
+    $('#tiles').classList.remove('is-focus');
+    setMic('idle'); renderHelper();
+  }
+
+  function setTask(task) {
+    state.task = task;
+    $('#stage').dataset.task = task;
+    $$('#taskbar [data-task]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.task === task)));
+    $('#appt').hidden = task !== 'appointment';
+    $('#draft').hidden = !(task === 'message' || task === 'email' || task === 'search');
+    $('#person').hidden = task !== 'say';
+    $('#phrases').hidden = task !== 'say';
+    $('#typeInput').placeholder = PLACEHOLDER[task];
+    renderTiles();
+    if (X() && X().renderCard) X().renderCard();
+    renderHelper();
+  }
+
+  function setMode(mode) {
+    newSession(); script = null; state.tmp = null;
+    state.mode = mode; document.body.dataset.mode = mode;
+    $$('.mode-tabs [data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+    applyEffective(); renderCtx();
+    if (mode === 'profile') { if (X() && X().renderProfile) X().renderProfile(); return; }
+    setTask(mode === 'person' ? 'say' : (state.task === 'say' ? 'appointment' : state.task));
+    resetStage();
+  }
+
+  function setContext(id) {
+    profile.context = id; state.tmp = null; saveProfile();
+    applyEffective(); renderCtx();
+    if (X() && X().onContext) X().onContext();
+    renderChoicesAgain();
+  }
+  function renderChoicesAgain() { if (state.choices.length) renderChoices(state.choices, state.choiceMode); }
+
+  function renderCtx() {
+    const box = $('#ctxBar');
+    if (!box) return;
+    const active = activeCtx();
+    box.innerHTML = '';
+    Object.entries(F.CONTEXTS).forEach(([id, c]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.setAttribute('aria-pressed', String(id === active));
+      b.title = c.blurb; b.textContent = `${c.icon} ${c.label}`;
+      b.onclick = () => setContext(id);
+      box.appendChild(b);
+    });
+  }
+
+  // ---------------- Demo cases and typed input ----------------
+  function startFlow(first) {
+    if (state.task === 'appointment') return converse();
+    if (X()) return state.task === 'say' ? X().runPerson(first) : X().run(state.task, first);
+  }
+
+  function playCase(c) {
+    const mode = c.task === 'say' ? 'person' : 'digital';
+    setMode(mode);
+    state.tmp = { ctx: c.ctx || null, style: c.style || null, present: c.present || null };
     setLang(c.lang);
+    setTask(c.task || 'appointment');
+    resetStage();
     state.appt = Object.assign({}, V.START_APPOINTMENT);
-    renderAppt();
+    renderAppt(); applyEffective(); renderCtx();
     state.forcedNoisy = !!c.noisy;
     setNoisy(!!c.noisy);
-    script = { keep: true, items: c.turns.map((alts) => ({ alts: alts.slice(), via: 'demo' })) };
+    script = { keep: true, items: c.turns.map((t) => (Array.isArray(t) ? { alts: t.slice(), via: 'demo' } : Object.assign({ via: 'demo' }, t))) };
     selectTab('how');
-    converse();
+    startFlow();
   }
 
   function queueOrDeliver(item) {
     if (pending) return deliver(item);
     if (state.stage === 'talking') { script = { items: [item] }; return true; }
     script = { items: [item] };
-    converse();
+    startFlow();
     return true;
   }
 
   // ---------------- Wiring ----------------
   function wire() {
-    $$('.lang button').forEach((b) => { b.onclick = () => setLang(b.dataset.lang); });
-    $('#sound').onchange = (e) => { state.sound = e.target.checked; if (!state.sound && 'speechSynthesis' in window) speechSynthesis.cancel(); };
+    $$('.lang button').forEach((b) => { b.onclick = () => setLang(b.dataset.lang, true); });
+    $('#sound').onchange = (e) => {
+      const on = e.target.checked;
+      const c = profile.contexts[profile.context];
+      c.output = on ? (c.output === 'text' ? 'both' : c.output) : 'text';
+      state.tmp = null; saveProfile(); applyEffective(); renderCtx();
+      if (!on && 'speechSynthesis' in window) speechSynthesis.cancel();
+    };
+
+    $$('.mode-tabs [data-mode]').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
+    $$('#taskbar [data-task]').forEach((b) => { b.onclick = () => { setTask(b.dataset.task); resetStage(); }; });
 
     $('#mic').onclick = () => {
       if (!canListen) {
@@ -665,22 +905,15 @@
           : 'This browser has no speech recognition (Chrome or Edge do). You can type, tap the big buttons, or try a case.');
       }
       if (script && script.keep) { script = null; state.forcedNoisy = false; setNoisy(false); }
+      if (state.tmp) { state.tmp = null; applyEffective(); renderCtx(); renderChoicesAgain(); } // live use: the person's own settings
       state.voiceOn = canListen;
       if (state.stage === 'talking' && pending) {
         if (canListen && !recog && pending.kind !== 'tap') startVoice(pending);
         return;
       }
-      if (state.stage !== 'talking') converse();
+      if (state.stage !== 'talking') startFlow();
     };
-    $('#restart').onclick = () => { script = null; state.forcedNoisy = false; setNoisy(false); converse(); };
-
-    $$('#tiles [data-tile]').forEach((b) => {
-      b.onclick = () => {
-        const item = { tile: b.dataset.tile };
-        if (pending && (pending.kind === 'utterance' || pending.kind === 'tap')) deliver(item);
-        else if (!pending && state.stage !== 'talking') queueOrDeliver(item);
-      };
-    });
+    $('#restart').onclick = () => { script = null; state.forcedNoisy = false; setNoisy(false); state.tmp = null; applyEffective(); renderCtx(); startFlow(); };
 
     $('#typeForm').onsubmit = (e) => {
       e.preventDefault();
@@ -702,17 +935,37 @@
       };
     });
 
-    if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => {};
+    if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => { if (X() && X().onVoices) X().onVoices(); };
   }
 
+  // What extras.js needs from this file. extras.js loads after app.js and builds on it.
+  const Core = {
+    state, V, I, F, CASES, $, $$, esc, sleep, cap, tr, ABORT,
+    ft: (k, v) => F.ft(state.lang, k, v),
+    say, speak, getInput, deliver, newSession, guard, setMic, setSay, showHeard, showNotice,
+    renderChoices, clearChoices, askYesNo, renderHow, renderHelper, renderReceipt, selectTab, pushReceipt,
+    offerMemory, hideLearn, noteFollowup, renderCases, renderWords, renderCtx, renderTiles,
+    eff, applyEffective, activeCtx,
+    profile: () => profile,
+    setProfile(p) { profile = p; saveProfile(); syncWords(); state.tmp = null; setLang(profile.lang); applyEffective(); renderCtx(); renderWords(); },
+    saveProfile, syncWords,
+    setMode, setTask, setLang, setContext, resetStage, startFlow, playCase,
+    queue: queueOrDeliver, pendingKind: () => (pending ? pending.kind : null), current: () => sessionId
+  };
+
   function init() {
-    loadWords();
+    loadProfile();
     wire();
-    renderTiles(); renderAppt(); renderCases(); renderWords(); renderHelper();
+    document.body.dataset.mode = 'digital';
+    applyEffective(); renderCtx();
+    setLang(state.lang);
+    setTask('appointment');
+    renderAppt(); renderCases(); renderHelper();
     setMic('idle');
     if (!SR) showNotice('This browser has no speech recognition, so use typing, the big buttons, or a demo case. For voice, open in Chrome or Edge.', true);
     else if (!window.isSecureContext) showNotice('Voice needs localhost or HTTPS. Here you can type, tap, or try a demo case.', true);
-    window.__vaag = { state, playCase, cases: CASES }; // handy for testing in the console
+    window.VaagCore = Core;
+    window.__vaag = { state, playCase, cases: CASES, core: Core }; // handy for testing in the console
   }
 
   init();
