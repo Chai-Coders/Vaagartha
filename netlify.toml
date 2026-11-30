@@ -1,0 +1,24 @@
+# Vaagartha is plain HTML, CSS and JavaScript in web/. No framework, no package.json,
+# no dependencies and no build step, so Netlify just publishes the folder as it is.
+[build]
+  publish = "web"
+  command = ""
+
+# The same response headers nginx.conf sends for the Docker setup.
+# microphone=(self) is what allows voice input on the deployed page.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Permissions-Policy = "microphone=(self)"
+    X-Content-Type-Options = "nosniff"
+
+# Like nginx.conf: always revalidate scripts and styles, so a push shows up right away.
+[[headers]]
+  for = "/*.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/*.css"
+  [headers.values]
+    Cache-Control = "no-cache"
