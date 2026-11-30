@@ -576,11 +576,13 @@
   const FILLERS = new Set('um uh hmm basically actually really very just literally honestly'.split(' '));
   const GREET = new Set(['hello', 'hi', 'hey']);
   const OPENER = { en: 'Hello.', hi: 'नमस्ते।', ml: 'നമസ്കാരം.' };
+  // Closings only ever thank. They never add a request or a claim the person did not make.
   const CLOSER = {
-    en: { healthcare: 'Could you please help me with this?', education: 'Could you please explain this to me?', work: 'Thank you for your time.', home: 'Thank you.', def: 'Thank you for your patience.' },
-    hi: { healthcare: 'क्या आप कृपया इसमें मेरी मदद कर सकते हैं?', education: 'क्या आप कृपया मुझे यह समझा सकते हैं?', work: 'आपके समय के लिए धन्यवाद।', home: 'धन्यवाद।', def: 'आपके धैर्य के लिए धन्यवाद।' },
-    ml: { healthcare: 'ദയവായി ഇതിൽ എന്നെ സഹായിക്കാമോ?', education: 'ദയവായി ഇത് എനിക്ക് വിശദീകരിച്ചു തരാമോ?', work: 'നിങ്ങളുടെ സമയത്തിന് നന്ദി.', home: 'നന്ദി.', def: 'ക്ഷമയ്ക്ക് നന്ദി.' }
+    en: { healthcare: 'Thank you for your help.', education: 'Thank you for your time.', work: 'Thank you for your time.', home: 'Thank you.', def: 'Thank you for your understanding.' },
+    hi: { healthcare: 'आपकी मदद के लिए धन्यवाद।', education: 'आपके समय के लिए धन्यवाद।', work: 'आपके समय के लिए धन्यवाद।', home: 'धन्यवाद।', def: 'आपकी समझ के लिए धन्यवाद।' },
+    ml: { healthcare: 'നിങ്ങളുടെ സഹായത്തിന് നന്ദി.', education: 'നിങ്ങളുടെ സമയത്തിന് നന്ദി.', work: 'നിങ്ങളുടെ സമയത്തിന് നന്ദി.', home: 'നന്ദി.', def: 'മനസ്സിലാക്കിയതിന് നന്ദി.' }
   };
+  const STOPMARK = { en: '.', hi: '।', ml: '.' };
   const STYLES = {
     plain: { label: 'As I said', rate: 1, pitch: 1 },
     urgent: { label: 'Urgent', rate: 1.08, pitch: 1.1, prefix: { en: 'Urgent: ', hi: 'ज़रूरी: ', ml: 'അടിയന്തരം: ' } },
@@ -608,7 +610,9 @@
     if (ph && ph.long && ph.long[lang]) detailed = ph.long[lang];
     else {
       const closers = CLOSER[lang] || CLOSER.en;
-      detailed = `${(OPENER[lang] || OPENER.en)} ${original} ${closers[opts.ctx] || closers.def}`;
+      // the person's words stay exactly as they are; only a full stop is added if there was none, so the closing reads properly
+      const stop = /[.!?।]$/.test(original) ? '' : (STOPMARK[lang] || '.');
+      detailed = `${(OPENER[lang] || OPENER.en)} ${original}${stop} ${closers[opts.ctx] || closers.def}`;
     }
     return { original, shorter, detailed, lang, shorterSame: shorter === original };
   }

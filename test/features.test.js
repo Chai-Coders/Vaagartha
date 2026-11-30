@@ -259,6 +259,20 @@ test('detailed adds an opener and a closer in the right language, around the unc
   assert.ok(v.detailed.startsWith('नमस्ते।'));
 });
 
+test('detailed never adds a request, and reads properly when the original has no full stop', () => {
+  const v = F.versions('I will be late', { ctx: 'education' });
+  assert.strictEqual(v.original, 'I will be late', 'the original is untouched');
+  assert.strictEqual(v.detailed, 'Hello. I will be late. Thank you for your time.');
+  for (const ctx of ['home', 'healthcare', 'education', 'work', 'def']) {
+    for (const lang of ['en', 'hi', 'ml']) {
+      const text = { en: 'I will be late.', hi: 'मुझे देर होगी।', ml: 'എനിക്ക് വൈകും.' }[lang];
+      const d = F.versions(text, { ctx, lang }).detailed;
+      assert.ok(!/[?]/.test(d), 'no question added: ' + d);
+      assert.ok(d.includes(text), 'original is inside: ' + d);
+    }
+  }
+});
+
 test('expressive style is chosen by the person and only changes delivery, never meaning words', () => {
   assert.strictEqual(F.express('I need help.', 'urgent').text, 'Urgent: I need help.');
   assert.strictEqual(F.express('I am happy.', 'excited').text, 'I am happy!');
